@@ -1,0 +1,6 @@
+fastapi==0.104.1
+uvicorn==0.24.0
+httpx==0.25.2
+python-consul2==0.1.5
+PyJWT==2.8.0
+pybreaker==1.0.1

@@ -1,0 +1,172 @@
+version: '3.8'
+
+services:
+  consul:
+    image: consul:1.15
+    container_name: consul
+    ports:
+      - "8500:8500"
+    command: agent -server -bootstrap-expect=1 -ui -client=0.0.0.0
+    networks:
+      - leave-network
+
+  rabbitmq:
+    image: rabbitmq:3-management
+    container_name: rabbitmq
+    ports:
+      - "5672:5672"
+      - "15672:15672"
+    environment:
+      RABBITMQ_DEFAULT_USER: guest
+      RABBITMQ_DEFAULT_PASS: guest
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "check_port_connectivity"]
+      interval: 10s
+      timeout: 5s
+      retries: 10
+    networks:
+      - leave-network
+
+  postgres-auth:
+    image: postgres:15
+    container_name: postgres-auth
+    environment:
+      POSTGRES_DB: auth_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5433:5432"
+    volumes:
+      - pgdata-auth:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - leave-network
+
+  postgres-leave:
+    image: postgres:15
+    container_name: postgres-leave
+    environment:
+      POSTGRES_DB: leave_db
+      POSTGRES_USER: postgres
+      POSTGRES_PASSWORD: postgres
+    ports:
+      - "5434:5432"
+    volumes:
+      - pgdata-leave:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+    networks:
+      - leave-network
+
+  auth-service:
+    build: ./auth-service
+    container_name: auth-service
+    ports:
+      - "8001:8001"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres-auth:5432/auth_db
+      JWT_SECRET: leave-mgmt-super-secret-key-2026
+      JWT_ALGORITHM: HS256
+      JWT_EXPIRATION_MINUTES: "60"
+      CONSUL_HOST: consul
+      CONSUL_PORT: "8500"
+      SERVICE_NAME: auth-service
+      SERVICE_PORT: "8001"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASS: guest
+    depends_on:
+      postgres-auth:
+        condition: service_healthy
+      consul:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - leave-network
+
+  leave-service:
+    build: ./leave-service
+    container_name: leave-service
+    ports:
+      - "8002:8002"
+    environment:
+      DATABASE_URL: postgresql://postgres:postgres@postgres-leave:5432/leave_db
+      JWT_SECRET: leave-mgmt-super-secret-key-2026
+      JWT_ALGORITHM: HS256
+      CONSUL_HOST: consul
+      CONSUL_PORT: "8500"
+      SERVICE_NAME: leave-service
+      SERVICE_PORT: "8002"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASS: guest
+      AUTH_SERVICE_URL: http://auth-service:8001
+    depends_on:
+      postgres-leave:
+        condition: service_healthy
+      consul:
+        condition: service_started
+      rabbitmq:
+        condition: service_healthy
+    networks:
+      - leave-network
+
+  notification-service:
+    build: ./notification-service
+    container_name: notification-service
+    ports:
+      - "8003:8003"
+    environment:
+      CONSUL_HOST: consul
+      CONSUL_PORT: "8500"
+      SERVICE_NAME: notification-service
+      SERVICE_PORT: "8003"
+      RABBITMQ_HOST: rabbitmq
+      RABBITMQ_PORT: "5672"
+      RABBITMQ_USER: guest
+      RABBITMQ_PASS: guest
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+      consul:
+        condition: service_started
+    networks:
+      - leave-network
+
+  api-gateway:
+    build: ./api-gateway
+    container_name: api-gateway
+    ports:
+      - "8000:8000"
+    environment:
+      CONSUL_HOST: consul
+      CONSUL_PORT: "8500"
+      AUTH_SERVICE_URL: http://auth-service:8001
+      LEAVE_SERVICE_URL: http://leave-service:8002
+      NOTIFICATION_SERVICE_URL: http://notification-service:8003
+      JWT_SECRET: leave-mgmt-super-secret-key-2026
+      JWT_ALGORITHM: HS256
+    depends_on:
+      - auth-service
+      - leave-service
+      - notification-service
+    networks:
+      - leave-network
+
+volumes:
+  pgdata-auth:
+  pgdata-leave:
+
+networks:
+  leave-network:
+    driver: bridge
